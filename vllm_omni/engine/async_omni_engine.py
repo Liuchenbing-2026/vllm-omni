@@ -40,6 +40,7 @@ from vllm_omni.engine.messages import (
 from vllm_omni.engine.omni_engine_base import OmniEngineBase, StageRuntimeInfo
 from vllm_omni.engine.orchestrator import Orchestrator, OrchestratorBase
 from vllm_omni.engine.serialization import deserialize_additional_information
+from vllm_omni.errors import OmniClientError
 from vllm_omni.inputs.data import OmniInteractionPrompt, OmniSamplingParams, disable_watermarking
 from vllm_omni.tracing import capture_trace_headers
 
@@ -334,11 +335,28 @@ class AsyncOmniEngine(OmniEngineBase):
                 for item in prompt:
                     inject_global_id(item, request_id)
 
-            preselected_stage0_replica, prompt = self._scope_stage0_multimodal_cache_to_replica(
-                request_id,
-                prompt,
-                requested_replica_id=requested_replica_id,
-            )
+            stage_pools = getattr(self, "stage_pools", None)
+            binding_before_preprocess = stage_pools[0].get_bound_replica_id(request_id) if stage_pools else None
+            if stage_pools and binding_before_preprocess is not None:
+                try:
+                    # Read-only validation shares the pool's local/distributed
+                    # serviceability checks. An unusable route will be replaced,
+                    # even if the replacement later occupies the same slot.
+                    stage_pools[0].validate_requested_replica(binding_before_preprocess)
+                except OmniClientError:
+                    binding_before_preprocess = None
+            try:
+                preselected_stage0_replica, prompt = self._scope_stage0_multimodal_cache_to_replica(
+                    request_id,
+                    prompt,
+                    requested_replica_id=requested_replica_id,
+                )
+            except Exception:
+                # The transform has already transferred ownership of these
+                # artifacts, even when replica validation fails before processing.
+                for artifact_dir in request_artifact_dirs:
+                    shutil.rmtree(artifact_dir, ignore_errors=True)
+                raise
 
             # Full input processing (tokenization, multimodal, etc.)
             assert self.input_processor is not None
@@ -348,7 +366,12 @@ class AsyncOmniEngine(OmniEngineBase):
                 preselection and drop artifacts the transform already wrote.
                 Explicit routing creates no frontend binding. Reads only
                 server-tracked state — never the client prompt."""
-                if preselected_stage0_replica is not None and requested_replica_id is None and self.stage_pools:
+                if (
+                    preselected_stage0_replica is not None
+                    and requested_replica_id is None
+                    and self.stage_pools
+                    and binding_before_preprocess is None
+                ):
                     self.stage_pools[0].release_binding(request_id)
                 for artifact_dir in request_artifact_dirs:
                     shutil.rmtree(artifact_dir, ignore_errors=True)

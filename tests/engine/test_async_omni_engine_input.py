@@ -1039,3 +1039,104 @@ def test_input_processor_preserves_request_id(tmp_path: Path):
     )
 
     assert request.request_id == req_id
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_real_partial_preprocess_failure_preserves_ownership(mocker, tmp_path, existing):
+    engine = object.__new__(AsyncOmniEngine)
+    params = SamplingParams(max_tokens=8)
+    engine.model = "test-model"
+    engine.default_sampling_params_list = [params]
+    engine.stage_metadata = [StageRuntimeInfo(final_output=False, final_output_type=None, stage_type="llm")]
+    engine.supported_tasks = ("generate",)
+    pool = StagePool(0, [_FakeStageClient(), _FakeStageClient()])
+    engine.stage_pools = [pool]
+    request_id = "partial-failure"
+    before = pool.select_replica_id(request_id) if existing else None
+    artifact = tmp_path / "owned-artifact"
+    artifact.mkdir()
+
+    def transform(prompt, params):
+        from vllm_omni.data_entry_keys import REQUEST_ARTIFACT_DIRS_KEY
+
+        prompt[REQUEST_ARTIFACT_DIRS_KEY] = [str(artifact)]
+        return prompt
+
+    engine.prompt_transform_func = transform
+    engine.input_processor = mocker.Mock()
+    engine.input_processor.process_inputs.side_effect = RuntimeError("processor-boundary-failure")
+    with pytest.raises(RuntimeError, match="processor-boundary-failure"):
+        engine._build_add_request_message(
+            request_id=request_id,
+            prompt={"prompt": "describe", "multi_modal_data": {"image": "same-image"}},
+            sampling_params_list=[params],
+        )
+    assert not artifact.exists()
+    assert pool.get_bound_replica_id(request_id) == before
+
+
+def test_replica_validation_failure_cleans_transferred_artifact(mocker, tmp_path):
+    engine = object.__new__(AsyncOmniEngine)
+    params = SamplingParams(max_tokens=8)
+    engine.model = "test-model"
+    engine.default_sampling_params_list = [params]
+    engine.stage_metadata = [StageRuntimeInfo(final_output=False, final_output_type=None, stage_type="llm")]
+    engine.supported_tasks = ("generate",)
+    pool = StagePool(0, [_FakeStageClient(), _FakeStageClient()])
+    engine.stage_pools = [pool]
+    engine.input_processor = mocker.Mock()
+    artifact = tmp_path / "transformed"
+    artifact.mkdir()
+
+    def transform(prompt, params):
+        from vllm_omni.data_entry_keys import REQUEST_ARTIFACT_DIRS_KEY
+
+        prompt[REQUEST_ARTIFACT_DIRS_KEY] = [str(artifact)]
+        return prompt
+
+    engine.prompt_transform_func = transform
+    with pytest.raises((ValueError, StageUnavailableError)):
+        engine._build_add_request_message(
+            request_id="invalid-route",
+            prompt={"prompt": "describe", "multi_modal_data": {"image": "image"}},
+            sampling_params_list=[params],
+            requested_replica_id=99,
+        )
+    assert not artifact.exists()
+    assert pool.get_bound_replica_id("invalid-route") is None
+    engine.input_processor.process_inputs.assert_not_called()
+
+
+@pytest.mark.parametrize("same_slot", [False, True])
+def test_failed_preprocess_releases_replacement_for_dead_binding(mocker, same_slot):
+    engine = object.__new__(AsyncOmniEngine)
+    params = SamplingParams(max_tokens=8)
+    engine.model = "test-model"
+    engine.default_sampling_params_list = [params]
+    engine.stage_metadata = [StageRuntimeInfo(final_output=False, final_output_type=None, stage_type="llm")]
+    engine.supported_tasks = ("generate",)
+    pool = StagePool(0, [_FakeStageClient(), _FakeStageClient(), _FakeStageClient()])
+    engine.stage_pools = [pool]
+    request_id = "dead-bound-replica"
+    previous = pool.select_replica_id(request_id)
+    pool.clients[previous] = None
+    if same_slot:
+        original_scope = engine._scope_stage0_multimodal_cache_to_replica
+
+        def reattach_before_selection(*args, **kwargs):
+            pool.release_binding(request_id)
+            pool.clients[previous] = _FakeStageClient()
+            pool._next_replica_id = previous
+            # Real native routing must run after a same-slot reattachment.
+            return original_scope(*args, **kwargs)
+
+        mocker.patch.object(engine, "_scope_stage0_multimodal_cache_to_replica", side_effect=reattach_before_selection)
+    engine.input_processor = mocker.Mock()
+    engine.input_processor.process_inputs.side_effect = RuntimeError("processor failure")
+    with pytest.raises(RuntimeError, match="processor failure"):
+        engine._build_add_request_message(
+            request_id=request_id,
+            prompt={"prompt": "describe", "multi_modal_data": {"image": "image"}},
+            sampling_params_list=[params],
+        )
+    assert pool.get_bound_replica_id(request_id) is None
