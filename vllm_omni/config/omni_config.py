@@ -1118,6 +1118,7 @@ class _DiffusionConfigProjection(_TrackExplicitConfigFields):
     force_cutlass_fp8: bool = False
     diffusion_flashinfer_autotune: bool | None = None
     enable_diffusion_pipeline_profiler: bool = False
+    enable_diffusion_execution_logging: bool = False
     enable_mixfusion: bool = False
     mixfusion_min_chunk_tokens: int = 256
     mixfusion_max_chunks: int = 128

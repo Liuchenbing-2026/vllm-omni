@@ -1291,6 +1291,8 @@ class OmniDiffusionConfig:
 
     # Diffusion pipeline Profiling config
     enable_diffusion_pipeline_profiler: bool = False
+    # Opt-in structured JSON logs for diffusion runtime config and completed requests.
+    enable_diffusion_execution_logging: bool = False
 
     # Mixed-resolution batch packing (MixFusion). Server-level default for the
     # scheduler shape-relaxation and the pipeline ragged-latent pass; requests

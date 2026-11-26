@@ -736,6 +736,7 @@ class StageDeployConfig:
     dlo_host_registration_limit_gib: float | None = None
     # Diffusion-specific debug and observability knobs.
     enable_diffusion_pipeline_profiler: bool | None = None
+    enable_diffusion_execution_logging: bool | None = None
     # Mixed-resolution batch packing (MixFusion) server-level defaults.
     enable_mixfusion: bool | None = None
     mixfusion_min_chunk_tokens: int | None = None

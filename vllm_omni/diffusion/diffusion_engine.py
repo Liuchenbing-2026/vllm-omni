@@ -39,6 +39,10 @@ from vllm_omni.diffusion.data import (
 )
 from vllm_omni.diffusion.diffusion_kv.config import DiffusionKVCacheMode, is_scheduler_paged_kv_mode
 from vllm_omni.diffusion.diffusion_kv.initialization import initialize_diffusion_kv_control_plane
+from vllm_omni.diffusion.execution_logging import (
+    log_diffusion_request_completed,
+    log_diffusion_startup_config,
+)
 from vllm_omni.diffusion.executor.abstract import DiffusionExecutor
 from vllm_omni.diffusion.interaction.types import MAX_PENDING_INTERACTION_EVENTS, InteractionBoundaryContext
 from vllm_omni.diffusion.io_support import (
@@ -533,6 +537,7 @@ class DiffusionEngine:
                 getattr(od_config, "max_num_seqs", None),
                 getattr(od_config, "request_batch_max_wait_ms", None),
             )
+        log_diffusion_startup_config(od_config, execution_mode=self.execution_mode.value)
 
     async def _check_and_start_background_loop(self):
         if self._closed:
@@ -2388,19 +2393,31 @@ class DiffusionEngine:
                 self.executor.drop_output(runner_output.async_output_id)
             # Preserve runner-provided abort details when available.
             if runner_output is not None and runner_output.result is not None and runner_output.result.aborted:
-                return runner_output.result
-            return DiffusionOutput(
-                aborted=True,
-                abort_message=f"Request {request_id} aborted.",
+                result = runner_output.result
+            else:
+                result = DiffusionOutput(
+                    aborted=True,
+                    abort_message=f"Request {request_id} aborted.",
+                )
+        elif runner_output is not None and runner_output.result is not None:
+            result = runner_output.result
+        elif runner_output is not None and runner_output.async_output_id is not None:
+            result = DiffusionOutput(async_output_id=runner_output.async_output_id)
+        elif state.status == DiffusionRequestStatus.FINISHED_ERROR and state.error:
+            result = DiffusionOutput(error=state.error)
+        else:
+            result = DiffusionOutput(error=missing_result_error)
+
+        if getattr(
+            self.od_config, "enable_diffusion_execution_logging", False
+        ) and not OmniDiffusionRequest.is_dummy_run_request_id(request_id):
+            log_diffusion_request_completed(
+                request_id=request_id,
+                request=state.req,
+                od_config=self.od_config,
+                output=result,
+                status=state.status,
+                runner_output=runner_output,
             )
 
-        if runner_output is not None and runner_output.result is not None:
-            return runner_output.result
-
-        if runner_output is not None and runner_output.async_output_id is not None:
-            return DiffusionOutput(async_output_id=runner_output.async_output_id)
-
-        if state.status == DiffusionRequestStatus.FINISHED_ERROR and state.error:
-            return DiffusionOutput(error=state.error)
-
-        return DiffusionOutput(error=missing_result_error)
+        return result

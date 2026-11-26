@@ -457,6 +457,7 @@ class OmniEngineArgs(EngineArgs):
     max_generated_image_size: int | None = None
     tts_max_instructions_length: int | None = None
     enable_diffusion_pipeline_profiler: bool | None = None
+    enable_diffusion_execution_logging: bool | None = None
     # Diffusion parallel knobs registered by the serve CLI (``--usp``,
     # ``--ulysses-mode``, ``--ring-degree``, ``--allgather-degree``,
     # ``--use-hsdp``, ``--hsdp-*``, ``--cfg-parallel-size``,
@@ -903,6 +904,7 @@ class OrchestratorArgs:
     max_generated_image_size: int | None = None
     tts_max_instructions_length: int | None = None
     enable_diffusion_pipeline_profiler: bool = False
+    enable_diffusion_execution_logging: bool = False
     enable_ar_profiler: bool = False
     enable_mixfusion: bool = False
     mixfusion_min_chunk_tokens: int = 256
@@ -981,6 +983,7 @@ SHARED_FIELDS: frozenset[str] = frozenset(
         "max_generated_image_size",
         "tts_max_instructions_length",
         "enable_diffusion_pipeline_profiler",
+        "enable_diffusion_execution_logging",
         # Diffusion parallel knobs: the orchestrator sizes the deployment from
         # them, the engine forwards them to DiffusionParallelConfig.
         "ulysses_degree",
