@@ -116,6 +116,7 @@ class _OmniConnectorPayloadTransportMixin(_OmniConnectorRuntimeMixin):
         ("meta", "is_segment_finished"),
         ("meta", "replace_streaming_prompt"),
         ("meta", "finished"),
+        ("meta", "duplex_perf_chunk"),
         ("meta", "override_keys"),
         ("meta", "next_stage_prompt_len"),
         ("meta", "left_context_size"),
@@ -1603,17 +1604,22 @@ class _OmniConnectorPayloadTransportMixin(_OmniConnectorRuntimeMixin):
                 else:
                     self._local_stage_payload_cache[req_id] = payload_data
                 self._async_chunk_updated_req_ids.add(req_id)
+                merged_payload_consumable = payload_consumable or self._payload_is_consumable(
+                    self._local_stage_payload_cache.get(req_id)
+                )
+                empty_ar_terminal = self._model_mode == "ar" and is_finished and not merged_payload_consumable
                 metadata_payload = (
                     payload_data
                     if self._model_mode != "ar" or not getattr(self, "_native_resumable", False)
                     else {"meta": incoming_meta}
                 )
                 update = self._extract_scheduling_metadata_update(metadata_payload)
-                if segment_finished or replace_prompt:
+                if segment_finished or replace_prompt or empty_ar_terminal:
                     update = replace(
                         update or SchedulingMetadataUpdate(),
-                        segment_finished=segment_finished,
-                        replace_prompt=replace_prompt,
+                        segment_finished=segment_finished or getattr(update, "segment_finished", False),
+                        replace_prompt=replace_prompt or getattr(update, "replace_prompt", False),
+                        input_empty_terminal=empty_ar_terminal or getattr(update, "input_empty_terminal", False),
                     )
                 if (
                     getattr(self, "_native_resumable", False)
@@ -1631,8 +1637,10 @@ class _OmniConnectorPayloadTransportMixin(_OmniConnectorRuntimeMixin):
                 # A finish-only sentinel still needs one terminal wake-up so
                 # the downstream stage can sync the merged local payload and
                 # flush/finish even when the last recv carries no new
-                # consumable chunk bytes.
-                if payload_consumable or is_finished or segment_finished:
+                # consumable chunk bytes. An AR request whose upstream never
+                # produced any conditioning retires cleanly without ready-chunk
+                # admission.
+                if payload_consumable or (is_finished and not empty_ar_terminal) or segment_finished:
                     self._finished_load_reqs.add(req_id)
                 if is_finished and not payload_consumable:
                     logger.debug(

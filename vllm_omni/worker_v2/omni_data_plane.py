@@ -480,17 +480,22 @@ class OmniRunnerDataPlane(OmniConnectorModelRunnerMixin):
         """Emit terminal markers only after all deferred outputs are enqueued."""
         self._raise_output_error()
         with self._native_output_lock:
-            if getattr(self, "_native_resumable", False) and self._can_send:
-                for req_id in req_ids - self._native_requests.keys():
-                    handle = self._chunk_receiver_handles.get(req_id)
-                    if handle is not None:
-                        # A prewarmed receiver may have received only a
-                        # terminal marker, without ever getting a GPU slot.
-                        self._native_requests[req_id] = _NativeRequestState(
-                            request_id=req_id,
-                            external_req_id=handle.external_req_id or req_id,
-                            prompt_token_ids=[],
-                        )
+            for req_id in req_ids - self._native_requests.keys():
+                handle = self._chunk_receiver_handles.get(req_id)
+                if handle is None:
+                    continue
+                if self._can_send:
+                    # A prewarmed or empty-turn receiver may have received only a
+                    # terminal marker, without ever getting a GPU slot.
+                    self._native_requests[req_id] = _NativeRequestState(
+                        request_id=req_id,
+                        external_req_id=handle.external_req_id or req_id,
+                        prompt_token_ids=[],
+                    )
+                else:
+                    self._paused_chunk_receivers.discard(req_id)
+                    self._chunk_receiver_handles.pop(req_id, None)
+                    self.cleanup_finished_request(req_id)
             self._native_terminal_pending.update(req_id for req_id in req_ids if req_id in self._native_requests)
             return self._emit_ready_terminals()
 
@@ -566,7 +571,7 @@ class OmniRunnerDataPlane(OmniConnectorModelRunnerMixin):
 
     def register_receivers(self, handles: list[Any]) -> None:
         for handle in handles:
-            if getattr(self, "_native_resumable", False):
+            if getattr(self, "_native_resumable", False) or self._async_chunk:
                 self._chunk_receiver_handles[handle.request_id] = handle
             self.register_chunk_recv(handle)
 

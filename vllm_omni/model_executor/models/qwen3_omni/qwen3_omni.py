@@ -1326,6 +1326,19 @@ class Qwen3OmniMoeForConditionalGeneration(
             voice_type = str(voice_type).lower().strip()
         start_index = meta.get("num_processed_tokens", 0)
         end_index = start_index + input_embeds.shape[0]
+        required_embed_keys = ("prefill", "tts_bos", "tts_eos", "tts_pad")
+        missing_embed_keys = (
+            list(required_embed_keys)
+            if not isinstance(embed, Mapping)
+            else [k for k in required_embed_keys if embed.get(k) is None]
+        )
+        if missing_embed_keys:
+            reason = (
+                "Missing thinker conditioning keys for talker prefill "
+                f"({', '.join(missing_embed_keys)}); skipping empty/incomplete turn."
+            )
+            logger.warning("%s", reason)
+            return input_ids, input_embeds, {"request_error": reason}
         # Read thinker outputs for prefill. Every copy here is H2D from the
         # connector payload; pageable copies would stall the whole Talker batch.
         talker_device = self._module_device(self.talker)

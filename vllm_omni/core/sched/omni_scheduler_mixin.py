@@ -794,6 +794,44 @@ class OmniSchedulerMixin(_SchedulerMixinBase):
                     continue
                 if update.input_terminal:
                     request.resumable = False
+        if model_mode == "ar" and input_coordinator.receives_chunks:
+            ready_in_coordinator = getattr(input_coordinator, "requests_with_ready_chunks", ())
+            for req_id, update in list(request_metadata.items()):
+                if not update.input_empty_terminal or update.replace_prompt:
+                    continue
+                request = self.requests.get(req_id)
+                if request is None or request.is_finished():
+                    continue
+                if (
+                    request.num_computed_tokens > 0
+                    or getattr(request, "num_in_flight_tokens", 0) > 0
+                    or getattr(request, "num_preemptions", 0) > 0
+                    or bool(getattr(request, "output_token_ids", None))
+                    or req_id in chunk_ready_req_ids
+                    or req_id in ready_in_coordinator
+                ):
+                    continue
+                # Upstream ended this turn without emitting any conditioning for
+                # the Talker; retire cleanly instead of running an empty prefill.
+                request_metadata.pop(req_id)
+                chunk_ready_req_ids.discard(req_id)
+                chunk_finished_req_ids.discard(req_id)
+                request.resumable = False
+                pending_terminal = getattr(self, "_pending_data_plane_terminal_req_ids", None)
+                if pending_terminal is not None:
+                    pending_terminal.add(req_id)
+                pending_outputs = getattr(self, "_pending_input_timeout_outputs", None)
+                if pending_outputs is None:
+                    pending_outputs = self._pending_input_timeout_outputs = {}
+                pending_outputs[req_id] = (
+                    request.client_index,
+                    OmniEngineCoreOutput(
+                        request_id=req_id,
+                        new_token_ids=[],
+                        finish_reason=FinishReason.STOP,
+                    ),
+                )
+                self.finish_requests(req_id, RequestStatus.FINISHED_STOPPED)
         if model_mode == "ar" and getattr(self, "_native_resumable", False):
             # A codec may reach EOS before the upstream segment marker
             # arrives. Only a new prompt can wake its next decode.
@@ -1388,6 +1426,7 @@ class OmniSchedulerMixin(_SchedulerMixinBase):
         if (
             bool(self._outputs_awaiting_stage_payload)
             or bool(getattr(self, "_pending_chunk_commits", ()))
+            or bool(getattr(self, "_pending_data_plane_terminal_req_ids", ()))
             or bool(getattr(self, "_pending_input_timeout_outputs", ()))
             or bool(getattr(self, "_resume_chunk_receivers", ()))
             or self._has_connector_transfer_work()
